@@ -1,0 +1,42 @@
+# Environment variables and sensitive API keys
+.env
+.env.*
+!.env.example
+
+# Python virtual environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Python bytecode and cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.py.class
+
+# Local Cache & Temporary Data
+.cache/
+*.log
+*.tmp
+*.temp
+
+# Generated test & pipeline outputs
+test_*_output.json
+test_*.json
+output/
+!output/.gitkeep
+
+# Operating System & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
