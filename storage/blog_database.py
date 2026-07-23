@@ -43,6 +43,7 @@ class BlogStatus(str, Enum):
     COMPLETED = "completed"      # Successfully generated
     FAILED = "failed"            # Generation failed
     DRAFT = "draft"              # Generated but not published
+    PUBLISHED = "published"      # Published to backend
 
 
 # ============================================================
@@ -106,6 +107,7 @@ class BlogDatabase:
                 "pending": 0,
                 "in_progress": 0,
                 "draft": 0,
+                "published": 0,
             },
             "blogs": [],
         }
@@ -131,6 +133,7 @@ class BlogDatabase:
             "pending": 0,
             "in_progress": 0,
             "draft": 0,
+            "published": 0,
         }
 
         for blog in self.index["blogs"]:
@@ -215,6 +218,8 @@ class BlogDatabase:
             "word_count_en": blog_data.get("stats", {}).get("word_count_en", 0),
             "trend_score": blog_data.get("source_topic", {}).get("trend_score", 0),
             "has_image": bool(blog_data.get("thumbnail", {}).get("url")),
+            "backend_id": blog_data.get("backend_id"),
+            "published_at": blog_data.get("published_at"),
         }
 
         # Check if this ID already exists in index
@@ -271,6 +276,19 @@ class BlogDatabase:
                     entry["last_error"] = error[:200]
                 self._save_index()
                 logger.info(f"[db] Updated blog {blog_id} status → {new_status}")
+                return True
+        return False
+
+    def update_publish_status(self, blog_id: str, backend_id: str, published_at: str):
+        """Update blog with backend publish info."""
+        for entry in self.index["blogs"]:
+            if entry["id"] == blog_id:
+                entry["status"] = BlogStatus.PUBLISHED.value
+                entry["backend_id"] = backend_id
+                entry["published_at"] = published_at
+                entry["updated_at"] = datetime.now(timezone.utc).isoformat()
+                self._save_index()
+                logger.info(f"[db] Blog {blog_id} marked as published (backend ID: {backend_id})")
                 return True
         return False
 

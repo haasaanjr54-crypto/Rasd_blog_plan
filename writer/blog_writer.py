@@ -21,7 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import config
-from llm.openrouter_client import get_llm_client, LLMError
+from llm.provider_factory import get_llm_client
+from llm.base_client import LLMError
 
 logger = logging.getLogger(__name__)
 

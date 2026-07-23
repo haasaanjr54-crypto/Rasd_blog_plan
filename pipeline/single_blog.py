@@ -43,7 +43,10 @@ from writer.translator import Translator
 from seo.seo_packager import SEOPackager
 from images.unsplash_fetcher import UnsplashFetcher, UnsplashError
 from storage.blog_database import BlogDatabase, BlogStatus
-from llm.openrouter_client import get_llm_client, LLMError
+from llm.provider_factory import get_llm_client
+from llm.base_client import LLMError
+from publisher.publisher import BlogPublisher, PublishResult
+from utils.progress import PipelineProgress, print_summary_table
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +65,8 @@ class PipelineResult:
     total_time_seconds: float = 0.0
     llm_calls: int = 0
     unsplash_calls: int = 0
+    published_to_backend: bool = False
+    backend_post_id: Optional[str] = None
 
     def summary(self) -> str:
         """Human-readable summary."""
@@ -153,12 +158,13 @@ class SingleBlogPipeline:
     # ==================================================================
     # MAIN ENTRY POINT
     # ==================================================================
-    def generate(self, topic: Topic) -> PipelineResult:
+    def generate(self, topic: Topic, progress: Optional[PipelineProgress] = None) -> PipelineResult:
         """
         Generate a complete blog from a Topic.
         
         Args:
             topic: The Topic object to convert into a blog
+            progress: Optional progress display to update
         
         Returns:
             PipelineResult with success status + details
@@ -181,38 +187,69 @@ class SingleBlogPipeline:
 
         try:
             # Step 1: Research
-            logger.info(f"\n[pipeline] [1/7] Researching topic...")
+            if progress:
+                progress.start_step("research")
+            logger.info(f"\n[pipeline] [1/8] Researching topic...")
             research = self._step_research(topic)
             result.steps_completed.append("research")
+            if progress:
+                progress.end_step("research")
+                progress.update(llm_calls=self.llm.total_calls - initial_llm_calls)
 
             # Step 2: Outline
-            logger.info(f"\n[pipeline] [2/7] Generating outline...")
+            if progress:
+                progress.start_step("outline")
+            logger.info(f"\n[pipeline] [2/8] Generating outline...")
             outline = self._step_outline(research)
             result.steps_completed.append("outline")
+            if progress:
+                progress.end_step("outline")
+                progress.update(llm_calls=self.llm.total_calls - initial_llm_calls)
 
             # Step 3: Blog content
-            logger.info(f"\n[pipeline] [3/7] Writing blog content...")
+            if progress:
+                progress.start_step("blog")
+            logger.info(f"\n[pipeline] [3/8] Writing blog content...")
             blog_data = self._step_write_blog(outline, research)
             result.steps_completed.append("blog")
+            if progress:
+                progress.end_step("blog")
+                progress.update(llm_calls=self.llm.total_calls - initial_llm_calls)
 
             # Step 4: SEO metadata
-            logger.info(f"\n[pipeline] [4/7] Generating SEO metadata...")
+            if progress:
+                progress.start_step("seo")
+            logger.info(f"\n[pipeline] [4/8] Generating SEO metadata...")
             seo = self._step_seo(outline, research, blog_data)
             result.steps_completed.append("seo")
+            if progress:
+                progress.end_step("seo")
+                progress.update(llm_calls=self.llm.total_calls - initial_llm_calls)
 
             # Step 5: Translation
-            logger.info(f"\n[pipeline] [5/7] Translating to Arabic...")
+            if progress:
+                progress.start_step("translate")
+            logger.info(f"\n[pipeline] [5/8] Translating to Arabic...")
             bilingual = self._step_translate(outline, blog_data, seo)
             result.steps_completed.append("translate")
+            if progress:
+                progress.end_step("translate")
+                progress.update(llm_calls=self.llm.total_calls - initial_llm_calls)
 
             # Step 6: Fetch image
-            logger.info(f"\n[pipeline] [6/7] Fetching image from Unsplash...")
+            if progress:
+                progress.start_step("image")
+            logger.info(f"\n[pipeline] [6/8] Fetching image from Unsplash...")
             image = self._step_fetch_image(seo)
             result.steps_completed.append("image")
             result.unsplash_calls = 1 if image else 0
+            if progress:
+                progress.end_step("image", success=bool(image))
 
             # Step 7: Assemble + save
-            logger.info(f"\n[pipeline] [7/7] Assembling and saving blog...")
+            if progress:
+                progress.start_step("save")
+            logger.info(f"\n[pipeline] [7/8] Assembling and saving blog...")
             blog_json = self._step_assemble(
                 blog_id=blog_id,
                 topic=topic,
@@ -228,6 +265,24 @@ class SingleBlogPipeline:
             blog_path = self.db.save_blog(blog_json)
             result.blog_path = blog_path
             result.steps_completed.append("save")
+            if progress:
+                word_count = self._count_words(bilingual["sections"], lang="en")
+                progress.end_step("save")
+                progress.update(words=word_count)
+
+            # Step 8: Publish to backend
+            if progress:
+                progress.start_step("publish")
+            logger.info(f"\n[pipeline] [8/8] Publishing to abwabdigital.com...")
+            publish_result = self._step_publish(blog_json)
+            result.steps_completed.append("publish")
+            result.published_to_backend = publish_result.success
+            result.backend_post_id = publish_result.backend_id
+            if progress:
+                progress.end_step("publish", success=publish_result.success)
+                progress.set_publish_status(
+                    "success" if publish_result.success else "failed"
+                )
 
             # Success!
             result.success = True
@@ -239,6 +294,10 @@ class SingleBlogPipeline:
             logger.info(f"[pipeline] Time: {result.total_time_seconds:.1f}s | "
                         f"LLM calls: {result.llm_calls} | "
                         f"Path: {blog_path.name}")
+            if result.published_to_backend:
+                logger.info(f"[pipeline] 🌐 Published to backend (ID: {result.backend_post_id})")
+            else:
+                logger.info(f"[pipeline] ⚠️  Not published to backend")
             logger.info("=" * 70)
 
             return result
@@ -249,6 +308,12 @@ class SingleBlogPipeline:
             result.error = str(e)
             result.total_time_seconds = time.time() - start_time
             result.llm_calls = self.llm.total_calls - initial_llm_calls
+
+            # Mark any active step as failed
+            if progress:
+                for step in progress.steps:
+                    if step.status == "active":
+                        progress.end_step(step.name, success=False, error=str(e))
 
             logger.error("=" * 70)
             logger.error(f"[pipeline] ❌ BLOG #{blog_id} FAILED")
@@ -313,6 +378,17 @@ class SingleBlogPipeline:
         except Exception as e:
             logger.warning(f"[pipeline] Unexpected image error (non-fatal): {e}")
             return None
+
+    def _step_publish(self, blog_json: dict) -> PublishResult:
+        """
+        Publish blog to abwabdigital backend. Non-fatal — returns failure result on error.
+        """
+        try:
+            publisher = BlogPublisher()
+            return publisher.publish(blog_json)
+        except Exception as e:
+            logger.warning(f"[pipeline] Publish failed (non-fatal): {e}")
+            return PublishResult(success=False, error=str(e))
 
     def _step_assemble(
         self,
@@ -491,7 +567,7 @@ if __name__ == "__main__":
     import argparse
 
     logging.basicConfig(
-        level=logging.INFO,
+        level=logging.WARNING,  # Suppress logs when using rich progress
         format=config.LOG_FORMAT,
         datefmt=config.LOG_DATE_FORMAT,
     )
@@ -511,99 +587,89 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    print("\n" + "=" * 70)
-    print(f"   SINGLE BLOG PIPELINE — GENERATING {args.count} REAL BLOG(S)")
-    print("=" * 70)
-
     # Import scrapers
     from scrapers.hackernews_scraper import HackerNewsScraper
     from scrapers.devto_scraper import DevToScraper
     from scrapers.github_scraper import GitHubScraper
     from ranker.deduplicator import TopicDeduplicator
     from ranker.trend_ranker import TrendRanker
+    from utils.progress import console
+
+    console.print()
+    console.print("[bold blue]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/bold blue]")
+    console.print("[bold white]  BLOG PLANNER AGENT — GENERATING REAL BLOG(S)[/bold white]")
+    console.print("[bold blue]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/bold blue]")
+    console.print()
 
     # Step 1: Scrape topics
-    print(f"\n📡 Step 1: Scraping trending topics...")
-    print(f"   (Using fast scrapers: HackerNews + Dev.to + GitHub)")
-    print("-" * 70)
+    console.print("[bold cyan]📡 Step 1: Scraping trending topics...[/bold cyan]")
+    console.print("[dim]   Using fast scrapers: HackerNews + Dev.to + GitHub[/dim]")
+    console.print()
 
     all_topics = []
     for scraper in [HackerNewsScraper(), DevToScraper(), GitHubScraper()]:
         topics = scraper.safe_scrape()
         all_topics.extend(topics)
-        print(f"   {scraper.source_name:15} : {len(topics):3} topics")
+        console.print(f"   [dim]{scraper.source_name:15}[/dim] : [bold]{len(topics):3}[/bold] topics")
 
-    print(f"\n   TOTAL: {len(all_topics)} raw topics")
+    console.print()
+    console.print(f"   [bold]TOTAL: {len(all_topics)} raw topics[/bold]")
 
     if not all_topics:
-        print("\n❌ No topics found — check scrapers")
+        console.print("\n[bold red]❌ No topics found — check scrapers[/bold red]")
         sys.exit(1)
 
     # Step 2: Dedupe + rank
-    print(f"\n🔍 Step 2: Deduplicating and ranking...")
-    print("-" * 70)
+    console.print()
+    console.print("[bold cyan]🔍 Step 2: Deduplicating and ranking...[/bold cyan]")
+    console.print()
 
     dedup = TopicDeduplicator()
     unique = dedup.deduplicate(all_topics)
-    print(f"   Unique topics: {len(unique)}")
+    console.print(f"   Unique topics: [bold]{len(unique)}[/bold]")
 
     ranker = TrendRanker()
     top_topics = ranker.rank(unique)
-    print(f"   Top {len(top_topics)} selected")
+    console.print(f"   Top [bold]{len(top_topics)}[/bold] selected")
 
     # Take only the number we need
     selected_topics = top_topics[:args.count]
 
-    print(f"\n📋 Selected topics to blog about:")
+    console.print()
+    console.print("[bold cyan]📋 Selected topics:[/bold cyan]")
     for i, t in enumerate(selected_topics, 1):
-        print(f"   {i}. [{t.trend_score:.3f}] {t.title[:70]}")
+        console.print(f"   [dim]{i}.[/dim] [yellow][{t.trend_score:.3f}][/yellow] {t.title[:70]}")
 
     # Step 3: Generate blogs
-    print(f"\n\n🚀 Step 3: Generating {len(selected_topics)} blog(s)...")
-    print("-" * 70)
+    console.print()
+    console.print("[bold blue]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/bold blue]")
+    console.print(f"[bold cyan]🚀 Step 3: Generating {len(selected_topics)} blog(s)...[/bold cyan]")
+    console.print("[bold blue]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/bold blue]")
+    console.print()
 
     pipeline = SingleBlogPipeline()
     results = []
 
     for i, topic in enumerate(selected_topics, 1):
-        print(f"\n\n{'=' * 70}")
-        print(f"   BLOG {i} OF {len(selected_topics)}")
-        print(f"{'=' * 70}")
-
-        result = pipeline.generate(topic)
-        results.append(result)
-
-        print(f"\n{result.summary()}")
+        # Create progress display for this blog
+        with PipelineProgress(
+            blog_id=f"{pipeline.db.get_next_blog_id()}",
+            topic_title=topic.title,
+        ) as progress:
+            result = pipeline.generate(topic, progress=progress)
+            results.append(result)
 
         # Wait between blogs (unless it's the last one)
         if i < len(selected_topics):
-            print(f"\n⏳ Waiting {args.wait}s before next blog (avoid rate limits)...")
+            console.print(f"\n[dim]⏳ Waiting {args.wait}s before next blog...[/dim]")
             time.sleep(args.wait)
 
     # Final summary
-    print("\n\n" + "=" * 70)
-    print(f"   FINAL RESULTS — {len(results)} BLOG(S) ATTEMPTED")
-    print("=" * 70)
-
-    successes = [r for r in results if r.success]
-    failures = [r for r in results if not r.success]
-
-    print(f"\n   ✅ Successes: {len(successes)}")
-    for r in successes:
-        print(f"      • Blog #{r.blog_id} — {r.total_time_seconds:.1f}s — {r.blog_path.name if r.blog_path else 'N/A'}")
-
-    print(f"\n   ❌ Failures: {len(failures)}")
-    for r in failures:
-        print(f"      • Blog #{r.blog_id} — Failed at '{r.steps_completed[-1] if r.steps_completed else 'start'}': {r.error[:100] if r.error else 'unknown'}")
-
-    total_llm = sum(r.llm_calls for r in results)
-    total_time = sum(r.total_time_seconds for r in results)
-
-    print(f"\n   📊 Total LLM calls  : {total_llm}")
-    print(f"   ⏱️  Total time       : {total_time:.1f}s ({total_time/60:.1f} min)")
-    print(f"   💾 Blogs saved to   : {pipeline.db.blogs_dir}")
+    console.print()
+    print_summary_table(results)
 
     # Show database state
     pipeline.db.print_summary()
 
-    print("=" * 70 + "\n")
+    console.print("[bold blue]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/bold blue]")
+    console.print()

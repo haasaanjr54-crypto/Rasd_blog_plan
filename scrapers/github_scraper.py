@@ -6,14 +6,15 @@
 #   https://github.com/trending/python?since=weekly
 #   https://github.com/trending/javascript?since=daily
 # 
-# Uses BeautifulSoup for HTML parsing (already installed via requirements.txt)
+# Uses Scrapling for HTML parsing (adaptive, fast selector engine)
 
 import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
-from bs4 import BeautifulSoup
+from scrapling.parser import Selector
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import config
@@ -82,15 +83,15 @@ class GitHubScraper(BaseScraper):
         if not response:
             return []
 
-        # Parse HTML with BeautifulSoup
+        # Parse HTML with Scrapling
         try:
-            soup = BeautifulSoup(response.text, "lxml")
+            page = Selector(response.text)
         except Exception as e:
             logger.warning(f"[github] HTML parse error: {e}")
             return []
 
         # GitHub trending repos are in <article class="Box-row">
-        repo_articles = soup.find_all("article", class_="Box-row")
+        repo_articles = page.css("article.Box-row")
 
         if not repo_articles:
             logger.warning("[github] No repo articles found on trending page")
@@ -104,7 +105,7 @@ class GitHubScraper(BaseScraper):
 
         return topics
 
-    def _parse_repo(self, article, language: str) -> Topic | None:
+    def _parse_repo(self, article, language: str) -> Optional[Topic]:
         """
         Parse a single repository article element into a Topic.
         
@@ -121,48 +122,48 @@ class GitHubScraper(BaseScraper):
         """
         try:
             # ---- Repo name and URL ----
-            h2 = article.find("h2")
+            h2 = article.css("h2")
             if not h2:
                 return None
             
-            link = h2.find("a")
+            link = h2[0].css("a")
             if not link:
                 return None
             
-            repo_path = link.get("href", "").strip()
+            repo_path = link[0].attrib.get("href", "").strip()
             if not repo_path:
                 return None
             
             url = f"https://github.com{repo_path}"
             
             # Format repo name: "owner / repo" → "owner/repo"
-            repo_name = link.get_text(strip=True).replace(" ", "").replace("\n", "")
+            repo_name = link[0].text.strip().replace(" ", "").replace("\n", "")
             
             # ---- Description ----
-            description_elem = article.find("p", class_="col-9")
+            description_elem = article.css("p.col-9")
             description = ""
             if description_elem:
-                description = description_elem.get_text(strip=True)[:300]
+                description = description_elem[0].text.strip()[:300]
             
             # ---- Programming language ----
-            lang_elem = article.find("span", {"itemprop": "programmingLanguage"})
-            repo_language = lang_elem.get_text(strip=True) if lang_elem else ""
+            lang_elem = article.css('span[itemprop="programmingLanguage"]')
+            repo_language = lang_elem[0].text.strip() if lang_elem else ""
             
             # ---- Star count (total) ----
             total_stars = 0
-            star_links = article.find_all("a", class_="Link--muted")
+            star_links = article.css("a.Link--muted")
             for star_link in star_links:
-                href = star_link.get("href", "")
+                href = star_link.attrib.get("href", "")
                 if "stargazers" in href:
-                    star_text = star_link.get_text(strip=True)
+                    star_text = star_link.text.strip()
                     total_stars = self._parse_number(star_text)
                     break
             
             # ---- Stars this period (daily/weekly/monthly) ----
             period_stars = 0
-            period_elem = article.find("span", class_="d-inline-block float-sm-right")
+            period_elem = article.css("span.d-inline-block.float-sm-right")
             if period_elem:
-                period_text = period_elem.get_text(strip=True)
+                period_text = period_elem[0].text.strip()
                 # Extract number from "1,234 stars this week"
                 import re
                 match = re.search(r"([\d,]+)", period_text)
