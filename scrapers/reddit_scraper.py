@@ -13,6 +13,7 @@ import json
 import logging
 import random
 import sys
+from typing import Optional
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
@@ -108,7 +109,7 @@ class RedditScraper(BaseScraper):
         hash_id = hashlib.md5(key.encode()).hexdigest()[:12]
         return self.cache_dir / f"{subreddit}_{self.sort}_{hash_id}.json"
 
-    def _load_from_cache(self, subreddit: str) -> list[dict] | None:
+    def _load_from_cache(self, subreddit: str) -> Optional[list]:
         """
         Try to load cached results.
         Returns None if cache is missing or expired.
@@ -197,7 +198,7 @@ class RedditScraper(BaseScraper):
     # RSS FETCHING WITH BACKOFF
     # ==================================================================
 
-    def _fetch_rss(self, url: str, subreddit: str) -> str | None:
+    def _fetch_rss(self, url: str, subreddit: str) -> Optional[str]:
         """
         Fetch RSS with exponential backoff on 429.
         Returns the raw XML string, or None on failure.

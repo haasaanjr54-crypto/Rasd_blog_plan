@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import config
@@ -114,7 +115,7 @@ class MediumScraper(BaseScraper):
         
         return topics
 
-    def _parse_item(self, item, tag: str, namespaces: dict, position: int) -> Topic | None:
+    def _parse_item(self, item, tag: str, namespaces: dict, position: int) -> Optional[Topic]:
         """Parse a single Medium RSS item into a Topic."""
         try:
             # Title

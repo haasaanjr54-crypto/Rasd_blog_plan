@@ -13,6 +13,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import config
@@ -120,7 +121,7 @@ class HackerNewsScraper(BaseScraper):
                 topics.append(topic)
         return topics
 
-    def _parse_hit(self, hit: dict, source_tag: str) -> Topic | None:
+    def _parse_hit(self, hit: dict, source_tag: str) -> Optional[Topic]:
         """
         Parse a single Algolia hit into a Topic.
         

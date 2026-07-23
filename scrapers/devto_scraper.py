@@ -13,6 +13,7 @@
 
 import logging
 import sys
+from typing import Optional
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -93,7 +94,7 @@ class DevToScraper(BaseScraper):
 
         return topics
 
-    def _parse_article(self, article: dict, tag: str) -> Topic | None:
+    def _parse_article(self, article: dict, tag: str) -> Optional[Topic]:
         """
         Parse a Dev.to article into a Topic.
         

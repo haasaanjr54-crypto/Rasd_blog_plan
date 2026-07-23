@@ -223,19 +223,30 @@ FALLBACK_MODEL_3=qwen/qwen3-235b-a22b:free
     print(yellow("  ⚠ Remember to add your OpenRouter API key to .env!"))
 
 
-def check_env_key() -> bool:
-    """Check if the API key has been set in .env."""
+def check_env_key() -> tuple[bool, bool]:
+    """Check if API keys have been set in .env.
+
+    Returns:
+        (openrouter_set, nara_set)
+    """
     env_file = Path(".env")
     if not env_file.exists():
-        return False
+        return False, False
+
+    openrouter_set = False
+    nara_set = False
 
     content = env_file.read_text()
     for line in content.splitlines():
         if line.startswith("OPENROUTER_API_KEY="):
             value = line.split("=", 1)[1].strip()
             if value and value != "your_openrouter_api_key_here":
-                return True
-    return False
+                openrouter_set = True
+        elif line.startswith("NARA_API_KEY="):
+            value = line.split("=", 1)[1].strip()
+            if value and value != "your_nara_api_key_here":
+                nara_set = True
+    return openrouter_set, nara_set
 
 
 def run_verification() -> dict[str, bool]:
@@ -257,7 +268,7 @@ def run_verification() -> dict[str, bool]:
     return results
 
 
-def print_next_steps(api_key_set: bool):
+def print_next_steps(openrouter_set: bool, nara_set: bool):
     """Print what to do next after installation."""
     print(f"\n{'=' * 60}")
     print(bold("   NEXT STEPS"))
@@ -265,7 +276,12 @@ def print_next_steps(api_key_set: bool):
 
     step = 1
 
-    if not api_key_set:
+    # Determine which provider is in use
+    provider = os.getenv("LLM_PROVIDER", "openrouter")
+    needs_openrouter = provider in ("openrouter", "chain")
+    needs_nara = provider in ("nara", "chain")
+
+    if needs_openrouter and not openrouter_set:
         print(f"\n  {bold(f'Step {step}:')} Add your OpenRouter API key")
         print(f"  {yellow('→')} Get free key: {cyan('https://openrouter.ai/keys')}")
         print(f"  {yellow('→')} Open {bold('.env')} and replace:")
@@ -274,8 +290,26 @@ def print_next_steps(api_key_set: bool):
         print(f"      {green('OPENROUTER_API_KEY=sk-or-v1-...')}")
         step += 1
 
+    if needs_nara and not nara_set:
+        print(f"\n  {bold(f'Step {step}:')} Add your Nara Router API key")
+        print(f"  {yellow('→')} Get key: {cyan('https://router.bynara.id/docs')}")
+        print(f"  {yellow('→')} Open {bold('.env')} and replace:")
+        print(f"      {red('NARA_API_KEY=your_nara_api_key_here')}")
+        print(f"      with your actual key:")
+        print(f"      {green('NARA_API_KEY=sk-nry-...')}")
+        step += 1
+
+    if provider == "chain":
+        print(f"\n  {bold(f'Step {step}:')} Configure your model chain")
+        print(f"  {yellow('→')} Open {bold('.env')} and set MODEL_CHAIN:")
+        print(f"      {green('MODEL_CHAIN=nara/nemotron-3-ultra, openrouter/meta-llama/llama-4-maverick:free')}")
+        step += 1
+
     print(f"\n  {bold(f'Step {step}:')} Test the LLM connection")
-    print(f"  {yellow('→')} Run: {cyan('python llm/openrouter_client.py')}")
+    if provider == "nara":
+        print(f"  {yellow('→')} Run: {cyan('python llm/nara_router_client.py')}")
+    else:
+        print(f"  {yellow('→')} Run: {cyan('python llm/openrouter_client.py')}")
     step += 1
 
     print(f"\n  {bold(f'Step {step}:')} Start the agent")
@@ -390,12 +424,16 @@ def main():
     print_section("Setting Up Configuration")
     create_env_file()
 
-    # Check if API key is already set
-    api_key_set = check_env_key()
-    if api_key_set:
+    # Check if API keys are already set
+    openrouter_set, nara_set = check_env_key()
+    if openrouter_set:
         print(green("  ✓ OpenRouter API key is configured"))
     else:
         print(yellow("  ⚠ OpenRouter API key not set yet"))
+    if nara_set:
+        print(green("  ✓ Nara Router API key is configured"))
+    else:
+        print(yellow("  ⚠ Nara Router API key not set yet"))
 
     # --------------------------------------------------------
     # FINAL SUMMARY
@@ -421,10 +459,11 @@ def main():
     print()
 
     print(f"  Folders  : {green(f'{len(REQUIRED_FOLDERS)} created')}")
-    print(f"  Config   : {green('.env ready') if api_key_set else yellow('.env needs API key')}")
+    config_status = "ready" if (openrouter_set or nara_set) else "needs API key"
+    print(f"  Config   : {green(f'.env {config_status}') if (openrouter_set or nara_set) else yellow(f'.env {config_status}')}")
 
     # Show next steps
-    print_next_steps(api_key_set)
+    print_next_steps(openrouter_set, nara_set)
 
 
 if __name__ == "__main__":
